@@ -283,15 +283,23 @@ function exportManagementPdf(){if(!adminLoggedIn)return alert('Log eerst in als 
 if($('#mgmtPdf'))$('#mgmtPdf').onclick=exportManagementPdf;if($('#mgmtExcel'))$('#mgmtExcel').onclick=exportManagementExcel;
 $('#pdfExport').onclick=exportPdfSelection;$('#csv').onclick=()=>exportCsv(db.records,'urenregistratie_brandweer_v38.csv');$('#csvUnprocessed').onclick=()=>{let records=db.records.filter(r=>r.status==='Goedgekeurd'&&!r.paidProcessed);if(!records.length)return alert('Er zijn geen goedgekeurde, niet verwerkte registraties.');exportCsv(records,'urenregistratie_niet_verwerkt_v38.csv')};$('#backup').onclick=()=>download('urenregistratie_backup_v38.json',JSON.stringify({db,draft,hourRuleEngine:UR_RULE_ENGINE_VERSION,registrationIdempotency:'v2',centralSource:'GoogleSheets',sequenceFormat:'U/O-YYYY-NNN'},null,2),'application/json');$('#restore').onclick=()=>$('#restoreFile').click();$('#restoreFile').onchange=e=>{let f=e.target.files[0];if(!f)return;let r=new FileReader();r.onload=()=>{try{let x=JSON.parse(r.result);db=x.db||x;draft=x.draft||blank();saveDb();write(DRAFT,draft);db.records=[...new Map(db.records.map(r=>[String(r.id),r])).values()];saveDb();loadForm();renderMembers();renderRecords();alert('Back-up teruggezet.')}catch(err){alert('Ongeldige back-up.')}};r.readAsText(f)};setInterval(()=>{if(currentPage==='records')renderRecords();if(adminLoggedIn&&currentPage==='approval')renderApproval()},10000);window.addEventListener('beforeunload',e=>{let r=draftRecord();if(r&&r.people&&r.people.length){e.preventDefault();e.returnValue='Er staat nog een open urenregistratie.';return e.returnValue}});setInterval(()=>$('#clock').textContent=new Date().toLocaleString('nl-NL',{dateStyle:'short',timeStyle:'short'}),1000);document.addEventListener('click',function(e){let edit=e.target.closest('.edit,.approvalEdit');if(edit){e.preventDefault();editRecord(edit.dataset.id)}},true);async function toggleFullscreen(){try{if(document.fullscreenElement||document.webkitFullscreenElement){let exit=document.exitFullscreen||document.webkitExitFullscreen;if(exit)await exit.call(document);return}let el=document.documentElement,request=el.requestFullscreen||el.webkitRequestFullscreen;if(request)await request.call(el)}catch(e){console.warn('Volledig scherm niet beschikbaar',e)}}$('#fullscreenBtn').onclick=toggleFullscreen;function updateFullscreenButton(){let on=!!(document.fullscreenElement||document.webkitFullscreenElement);$('#fullscreenBtn').textContent=on?'⛶':'⛶';$('#fullscreenBtn').title=on?'Volledig scherm verlaten':'Volledig scherm';$('#fullscreenBtn').setAttribute('aria-label',$('#fullscreenBtn').title)}document.addEventListener('fullscreenchange',updateFullscreenButton);document.addEventListener('webkitfullscreenchange',updateFullscreenButton);loadForm();renderMembers();renderRecords();renderWorkflowAlerts();updateRegisterState();refreshPdfActivities();runHourRuleSelfTests();showPage('records');cloudInitialise();
 // Refresh only while this tab is visible. No overlapping cloud reads.
-let lastRecordsSync=Date.now();
+let lastRecordsSync=Date.now(),lastRecordsAttempt=0,recordsRefreshBusy=false,recordsRetryAfter=0;
 async function refreshRecordsSafely(force=false){
- if(!force&&document.visibilityState!=='visible')return;
- if(!force&&Date.now()-lastRecordsSync<14000)return;
- try{await loadCloudRecords();lastRecordsSync=Date.now()}
- catch(e){console.error('Synchronisatie mislukt',e);if(force)alert('Vernieuwen mislukt: '+e.message)}
-
+ if(document.visibilityState!=='visible'||!navigator.onLine||recordsRefreshBusy)return;
+ const now=Date.now();
+ // Prevent Safari focus/visibility events from triggering simultaneous requests.
+ if(now-lastRecordsAttempt<5000||now<recordsRetryAfter)return;
+ if(!force&&now-lastRecordsSync<14000)return;
+ recordsRefreshBusy=true;lastRecordsAttempt=now;
+ try{await loadCloudRecords();lastRecordsSync=Date.now();recordsRetryAfter=0}
+ catch(e){
+  // Temporary iPad/Safari network interruptions must not create blocking alerts.
+  console.warn('Tijdelijke synchronisatiefout; automatische nieuwe poging volgt.',e);
+  recordsRetryAfter=Date.now()+15000;
+ }finally{recordsRefreshBusy=false}
 }
 setInterval(()=>{refreshRecordsSafely(false)},15000);
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')refreshRecordsSafely(true)});
-window.addEventListener('focus',()=>{if(document.visibilityState==='visible'&&Date.now()-lastRecordsSync>5000)refreshRecordsSafely(true)});
+window.addEventListener('focus',()=>{if(document.visibilityState==='visible')refreshRecordsSafely(true)});
+window.addEventListener('online',()=>refreshRecordsSafely(true));
 })();</script></body></html>
