@@ -130,7 +130,7 @@ async function apiGet(actie){setSyncState('busy','Synchroniseren...');let z=awai
 async function apiPost(data){setSyncState('busy','Opslaan...');let z=await fetch(GOOGLE_API_URL,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(data)});if(!z.ok){setSyncState('error','Opslaan mislukt');throw new Error('HTTP '+z.status)}let x=await z.json();if(!x.success){setSyncState('error','Opslaan mislukt');throw new Error(x.error||'API-fout')}setSyncState('ok','Centraal opgeslagen');return x}
 async function cloudCheckPin(pin){return await apiPost({actie:'controleerPin',pin:String(pin||'')})}async function cloudChangePin(oldPin,newPin){return await apiPost({actie:'pincodeOpslaan',oudePin:String(oldPin||''),nieuwePin:String(newPin||'')})}async function cloudSaveMember(m){try{await apiPost({actie:'lidOpslaan',lid:{id:m.id,naam:m.name,personeelsnummer:m.number||'',actief:m.active===false?'NEE':'JA'}})}catch(e){alert('Lid is lokaal opgeslagen, maar centraal opslaan is mislukt: '+e.message)}}
 async function cloudDeactivateMember(m){try{if(m.active===false)await apiPost({actie:'lidDeactiveren',id:m.id});else await cloudSaveMember(m)}catch(e){alert('Lidstatus is lokaal aangepast, maar centraal opslaan is mislukt: '+e.message)}}
-const cloudSaveLocks=new Map();async function cloudSaveRecord(r){let id=String(r?.id||'');if(!id)throw new Error('Registratie-ID ontbreekt.');if(cloudSaveLocks.has(id))return cloudSaveLocks.get(id);let job=(async()=>{try{return await apiPost({actie:'urenOpslaan',registratie:cloudPayloadRecord(r),deelnemers:cloudParticipants(r)})}catch(e){console.error('Registratie niet centraal opgeslagen',e);alert('Registratie is lokaal opgeslagen, maar centraal opslaan is mislukt: '+e.message);throw e}finally{cloudSaveLocks.delete(id)}})();cloudSaveLocks.set(id,job);return job}
+const cloudSaveLocks=new Map();async function cloudSaveRecord(r){let id=String(r?.id||'');if(!id)throw new Error('Registratie-ID ontbreekt.');if(cloudSaveLocks.has(id))return cloudSaveLocks.get(id);let job=(async()=>{try{let result=await apiPost({actie:'urenOpslaan',registratie:cloudPayloadRecord(r),deelnemers:cloudParticipants(r)});return result}catch(e){console.error('Registratie niet centraal opgeslagen',e);alert('Registratie is lokaal opgeslagen, maar centraal opslaan is mislukt: '+e.message);throw e}finally{cloudSaveLocks.delete(id)}})();cloudSaveLocks.set(id,job);return job}
 async function cloudMarkProcessed(r){try{if(r.paidProcessed)await apiPost({actie:'verwerkt',id:r.id});else await cloudSaveRecord(r)}catch(e){alert('Status is lokaal aangepast, maar centraal opslaan is mislukt: '+e.message)}}async function cloudDeleteRecord(id){return await apiPost({actie:'registratieVerwijderen',id:String(id||'')})}async function deleteRegistration(id){if(!adminLoggedIn)return;let r=db.records.find(x=>x.id===id);if(!r)return;if(!confirm('Registratie '+(r.sequence||r.desc||id)+' definitief verwijderen? Dit verwijdert ook deelnemers en handtekeningen.'))return;try{await cloudDeleteRecord(id)}catch(e){return alert('Centraal verwijderen mislukt: '+e.message)}db.records=db.records.filter(x=>String(x.id)!==String(id));reconcileExerciseHours();saveDb();await loadCloudRecords();renderRecords();renderApproval();refreshPdfActivities()}
 function normaliseerCloudTijd(v){let t=String(v??'').trim(),m=t.match(/(?:^|\s|T)([01]\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?(?:$|\s|Z)/);return m?m[1]+':'+m[2]:t.slice(0,5)}function parseCloudRecord(x){let raw=String(x.Omschrijving??''),r=null;for(let tag of ['__V40JSON__','__V39JSON__','__V38JSON__'])if(raw.startsWith(tag)){try{r=JSON.parse(raw.slice(tag.length))}catch(e){}}if(!r)r={id:String(x.ID||uid()),sequence:String(x.Volgnummer||''),date:String(x.Datum||''),type:String(x.Type||''),start:String(x.Starttijd||''),end:String(x.Eindtijd||''),desc:raw,leader:'',status:String(x.Status||''),people:[],isDraft:false,paidProcessed:String(x.Verwerkt||'').toUpperCase()==='JA'};r.id=String(x.ID??r.id??uid());r.sequence=x.Volgnummer??r.sequence??'';r.status=x.Status??r.status??'';r.paidProcessed=String(x.Verwerkt??'').toUpperCase()==='JA';r.start=normaliseerCloudTijd(r.start);r.end=normaliseerCloudTijd(r.end);let cp=x.Deelnemers||[];if(cp.length)r.people=cp.map(d=>({memberId:String(d.lidId||''),name:String(d.naam||''),number:String(d.personeelsnummer||''),status:String(d.status||''),vehicle:String(d.voertuig||''),start:normaliseerCloudTijd(d.starttijd||''),end:normaliseerCloudTijd(d.eindtijd||''),worktime:String(d.dagdienst||'').toUpperCase()==='JA',hours:Number(d.uren||0),signature:String(d.handtekening||''),piketOvergenomenVoor:String((r.people||[]).find(p=>String(p.memberId)===String(d.lidId||''))?.piketOvergenomenVoor||'')}));else (r.people||[]).forEach(p=>{p.start=normaliseerCloudTijd(p.start);p.end=normaliseerCloudTijd(p.end)});return r}
 function mergeCloudRecord(remote){let matches=db.records.filter(r=>String(r.id)===String(remote.id)),local=matches[0];if(matches.length>1)db.records=db.records.filter((r,i)=>String(r.id)!==String(remote.id)||r===local);if(local){let sig={},notes={};(local.people||[]).forEach(p=>{sig[p.memberId]=p.signature||'';notes[p.memberId]=p.piketOvergenomenVoor||''});Object.assign(local,remote);(local.people||[]).forEach(p=>{if(!p.signature&&sig[p.memberId])p.signature=sig[p.memberId];if(!p.piketOvergenomenVoor&&notes[p.memberId])p.piketOvergenomenVoor=notes[p.memberId]})}else db.records.push(remote)}
@@ -144,7 +144,15 @@ async function loadCloudRecords(){
   let localById=new Map(db.records.map(r=>[String(r.id),r]));
   let remoteIds=new Set(remote.map(r=>String(r.id)));
   let localDrafts=db.records.filter(r=>r.isDraft&&!remoteIds.has(String(r.id)));
+  // A newly submitted record may not yet be present in a cloud read started
+  // before the save completed. Keep it locally until the server returns it.
+  let recentLocal=db.records.filter(r=>!r.isDraft&&!remoteIds.has(String(r.id))&&
+    (cloudSaveLocks.has(String(r.id))||
+     (r.submittedAt&&Date.now()-new Date(r.submittedAt).getTime()<120000)));
   db.records=remote.map(r=>{
+    // A stale cloud response must not undo a submission that is being saved.
+    if(localById.has(String(r.id))&&cloudSaveLocks.has(String(r.id))&&localById.get(String(r.id)).status!==r.status)return localById.get(String(r.id));
+
    let local=localById.get(String(r.id));
    if(local){
     let signatures={},notes={};
@@ -156,7 +164,7 @@ async function loadCloudRecords(){
     });
    }
    return r;
-  }).concat(localDrafts);
+  }).concat(localDrafts,recentLocal);
   reconcileExerciseHours();saveDb();
   if(currentPage==='records')renderRecords();
   renderWorkflowAlerts();
